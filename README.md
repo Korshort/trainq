@@ -1,5 +1,9 @@
 # trainq — a lightweight GPU job queue
 
+[![PyPI](https://img.shields.io/pypi/v/trainq.svg)](https://pypi.org/project/trainq/)
+[![Python versions](https://img.shields.io/pypi/pyversions/trainq.svg)](https://pypi.org/project/trainq/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 Submit training/eval jobs and `trainq` runs them as soon as the GPUs are free.
 Redis-backed, framework-agnostic, single-file-simple. Your command can be
 anything: PyTorch, JAX, `torchrun`, or a plain shell script.
