@@ -1,10 +1,9 @@
 name: Release
 
 # Publishes to PyPI when a version tag (v*) is pushed.
-# Uses PyPI Trusted Publishing (OIDC) — no API token stored in the repo.
-# Before the first release, register this repo + workflow as a trusted publisher
-# for the `trainq` project on PyPI (pypi.org → project → Publishing), or replace
-# the publish step with a PYPI_API_TOKEN secret.
+# Auth: a PyPI API token stored as the repository secret PYPI_API_TOKEN.
+# Add it at: GitHub repo → Settings → Secrets and variables → Actions →
+# "New repository secret" → name PYPI_API_TOKEN, value the `pypi-...` token.
 
 on:
   push:
@@ -13,8 +12,6 @@ on:
 jobs:
   build-and-publish:
     runs-on: ubuntu-latest
-    permissions:
-      id-token: write   # required for Trusted Publishing
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -26,3 +23,5 @@ jobs:
           python -m build
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          password: ${{ secrets.PYPI_API_TOKEN }}

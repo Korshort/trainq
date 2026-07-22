@@ -50,8 +50,7 @@ Releases are published to PyPI by a tag-triggered GitHub Actions workflow
 2. Tag and push: `git tag v0.1.0 && git push origin v0.1.0`.
 3. The workflow builds the sdist + wheel and publishes to PyPI.
 
-Publishing uses PyPI **Trusted Publishing** (OIDC), so no API token is stored in
-the repo. Before the first release, a maintainer must register this repository
-and the `release.yml` workflow as a trusted publisher for the `trainq` project
-on PyPI (pypi.org → project → Publishing). Alternatively, replace the publish
-step with a `PYPI_API_TOKEN` secret.
+Publishing authenticates with a PyPI API token stored as the repository secret
+`PYPI_API_TOKEN`. Add it once at: GitHub repo → Settings → Secrets and variables
+→ Actions → "New repository secret" (name `PYPI_API_TOKEN`, value the `pypi-...`
+token). The token should be scoped to the `trainq` project.
