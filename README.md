@@ -37,21 +37,25 @@ for everything in flight.
 ## Quick start
 
 ```bash
-# 1) install  — from PyPI
+# 1) install trainq  — from PyPI
 pip install trainq
 #    …or from source:
 #    git clone https://github.com/Korshort/trainq && cd trainq && pip install -e .
 
-# 2) start the queue daemon on your GPU box
+# 2) install + start Redis (skip if it's already running)
+sudo apt-get install -y redis-server              # Debian/Ubuntu   ·   macOS: brew install redis
+redis-cli ping || redis-server --daemonize yes    # -> PONG
+
+# 3) start the queue daemon on your GPU box
 python -m trainq.server >> trainq_server.log 2>&1 &
 
-# 3) submit a job
+# 4) submit a job
 trainq submit --command "python train.py --lr 1e-4" \
   --ckpt-dir /data/ckpt/exp1 --log-path /data/logs/exp1.log \
   --gpu-count 1 --estimated-vram-mb 15000 \
   --description "resnet50 finetune lr1e-4"
 
-# 4) watch it
+# 5) watch it
 trainq list          # every job, with status, GPU, and live ETA
 ```
 
