@@ -91,11 +91,13 @@ def test_running_exclusive_does_not_stop_backfill_on_other_gpus():
         assert scheduler.pick_next_job(_redis(owner, shared, top, short)).job_id == "short"
 
 
-def test_start_job_respects_exclusive_owner():
+def test_start_job_respects_exclusive_owner(tmp_path):
     r = _redis(_running("own", [0], exclusive=True))
+    job = _job("new", estimated_vram_mb=1000)
+    job.log_path = str(tmp_path / "l")
     with patch("trainq.gpu_monitor.query_gpus", return_value=[_gpu(0)]), \
          patch.object(executor.subprocess, "Popen") as popen:
-        executor.start_job(r, _job("new", estimated_vram_mb=1000), {})
+        executor.start_job(r, job, {})
     popen.assert_not_called()
 
 

@@ -185,8 +185,11 @@ processes and no other trainq job assigned, and no other trainq job is placed on
 them until it ends, even if VRAM is free. `--estimated-vram-mb` is not used for
 placement. While waiting, it doesn't hold GPUs back: backfill works as usual, so
 jobs without `--estimated-hours` can keep starting first (lower `--priority` if
-that matters). Processes started outside trainq and `--on-checkpoint` hooks
-pinned with `--watch-gpu` are not blocked.
+that matters). Processes started outside trainq and `--on-checkpoint` /
+`--on-complete` hooks are not blocked.
+
+After upgrading to a version with `--exclusive`, restart the daemon before
+submitting jobs: a 0.1.0 daemon can't read job records that have this field.
 
 **Backfill (`--estimated-hours`).** When the top job can't get enough GPUs, trainq
 looks for a lower job that will finish before those GPUs free up. If the
