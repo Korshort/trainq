@@ -182,13 +182,15 @@ def find_available_gpus(
     count: int,
     preferred_ids: list[int] | None = None,
     estimated_vram_mb: int = 0,
+    excluded_ids: set[int] | None = None,
 ) -> list[int] | None:
     """Find available GPUs and return their IDs, or None if not possible.
 
     estimated_vram_mb > 0: pick GPUs with free VRAM >= estimated + margin (sharing allowed)
     estimated_vram_mb == 0: idle-only mode (is_idle, exclusive GPU)
+    excluded_ids: GPUs to leave out (unavailable because of an exclusive job)
     """
-    gpus = query_gpus()
+    gpus = [g for g in query_gpus() if g.index not in (excluded_ids or ())]
 
     if estimated_vram_mb > 0:
         # Adaptive margin: adjusts to GPU total (handles small GPUs like a 22GB card).

@@ -68,6 +68,7 @@ def cmd_submit(args: argparse.Namespace) -> None:
         description=args.description.strip(),
         gpu_count=args.gpu_count,
         gpu_ids=gpu_ids,
+        exclusive=args.exclusive,
         priority=args.priority,
         max_retries=args.max_retries,
         estimated_hours=args.estimated_hours,
@@ -86,12 +87,14 @@ def cmd_submit(args: argparse.Namespace) -> None:
         parts.append(f"est={args.estimated_hours}h")
     if args.estimated_vram_mb > 0:
         parts.append(f"vram={args.estimated_vram_mb}MB")
+    if args.exclusive:
+        parts.append("exclusive")
     if args.hf_repo_id:
         parts.append(f"hf={args.hf_repo_id}")
     if args.on_checkpoint:
         parts.append("hook=on_checkpoint")
     print("  ".join(parts))
-    if args.estimated_vram_mb == 0:
+    if args.estimated_vram_mb == 0 and not args.exclusive:
         print("  ⚠️  estimated-vram-mb not set → only a fully idle GPU is used (may wait longer)")
 
 
@@ -182,7 +185,7 @@ def cmd_list(args: argparse.Namespace) -> None:
     for j in jobs:
         ep = f"{eff_pri(j):.1f}"
         wh = f"{wait_h(j):.1f}h"
-        vram = f"{j.estimated_vram_mb/1024:.0f}GB" if j.estimated_vram_mb > 0 else "-"
+        vram = "EXCL" if j.exclusive else f"{j.estimated_vram_mb/1024:.0f}GB" if j.estimated_vram_mb > 0 else "-"
         if j.status == JobStatus.RUNNING:
             elaps = elapsed_str(j)
             eta = progress_str(j)
@@ -204,7 +207,7 @@ def cmd_status(args: argparse.Namespace) -> None:
         sys.exit(1)
     job = Job.from_json(raw)
     for field_name in [
-        "job_id", "status", "description", "command", "gpu_count", "gpu_ids", "assigned_gpus",
+        "job_id", "status", "description", "command", "gpu_count", "gpu_ids", "assigned_gpus", "exclusive",
         "priority", "estimated_hours", "estimated_vram_mb", "max_retries", "retry_count",
         "ckpt_dir", "log_path",
         "created_at", "started_at", "finished_at", "error_msg",
@@ -289,6 +292,7 @@ Recommended submit (enables backfill + GPU sharing):
   ⚠️  --gpu-ids is an allow-set (not a pin) → trainq picks --gpu-count from it.
       e.g. --gpu-ids 2,3 --gpu-count 1 = GPU 2 or 3, whichever has VRAM room (not both).
       To restrict, pass it per submit. There is no global setting.
+  ⚠️  --exclusive → waits for an empty GPU; no other trainq job shares it while running
 
 Checkpoint hooks (checkpoint watcher):
   trainq submit ... --checkpoint-glob 'checkpoint-*' \\
@@ -325,6 +329,8 @@ def main() -> None:
     p_sub.add_argument("--description", required=True, help="Job description, shown in `trainq list`")
     p_sub.add_argument("--gpu-count", type=int, default=1, help="Number of GPUs needed (default: 1)")
     p_sub.add_argument("--gpu-ids", default=None, help="Allowed GPU set, NOT forced: --gpu-count picks that many from it (VRAM-aware). Comma-separated, e.g. '2,3' with --gpu-count 1 uses GPU 2 or 3, whichever has room. No global setting; pass per submit to restrict")
+    p_sub.add_argument("--exclusive", action="store_true",
+                        help="Wait for empty GPUs and don't share them with other jobs while running (--estimated-vram-mb is not used for placement)")
     p_sub.add_argument(
         "--priority", type=int, default=5,
         help=(

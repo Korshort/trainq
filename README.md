@@ -159,6 +159,7 @@ trainq clear                   # drop completed/failed/cancelled records
 | `--description` | required | Shown in `trainq list` |
 | `--gpu-count` | 1 | GPUs needed. For 2+, use a launcher (`torchrun`, etc.) |
 | `--gpu-ids` | auto | Allow-set (not a pin); trainq picks `--gpu-count` from it, e.g. `2,3` |
+| `--exclusive` | off | Wait for empty GPUs and don't share them with other jobs while running |
 | `--priority` | 5 | 0 (highest) … 9 (lowest). Negative allowed (stays ahead even after aging) |
 | `--estimated-hours` | 0 | Enables backfill scheduling. 0 = disabled |
 | `--estimated-vram-mb` | 0 | Enables VRAM-based sharing. 0 = require a fully idle GPU |
@@ -178,6 +179,14 @@ one card (largest-free GPU first). Without an estimate, only a fully idle GPU
 takes time to actually claim VRAM, so trainq *reserves* the estimate on launch and
 releases it once the process is seen holding memory, preventing a
 double-booking OOM.
+
+**Exclusive GPUs (`--exclusive`).** The job waits for `--gpu-count` GPUs with no
+processes and no other trainq job assigned, and no other trainq job is placed on
+them until it ends, even if VRAM is free. `--estimated-vram-mb` is not used for
+placement. While waiting, it doesn't hold GPUs back: backfill works as usual, so
+jobs without `--estimated-hours` can keep starting first (lower `--priority` if
+that matters). Processes started outside trainq and `--on-checkpoint` hooks
+pinned with `--watch-gpu` are not blocked.
 
 **Backfill (`--estimated-hours`).** When the top job can't get enough GPUs, trainq
 looks for a lower job that will finish before those GPUs free up. If the
