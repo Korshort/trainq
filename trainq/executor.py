@@ -18,6 +18,7 @@ from trainq.gpu_monitor import (
     release_reservation,
     reserve_vram,
 )
+from trainq.run_as import shell_argv
 from trainq.schema import Job, JobStatus
 
 log = logging.getLogger("trainq")
@@ -65,15 +66,8 @@ def _is_pid_alive(pid: int) -> bool:
         return False
 
 
-def _resolve_hf_token() -> str | None:
-    """Resolve HF_TOKEN (env > cwd/.env > ~/.env > HF cache)."""
-    from trainq.watcher.hf_uploader import resolve_hf_token
-
-    return resolve_hf_token()
-
-
 def _run_on_complete(job: Job, status: str) -> None:
-    """Run the user-specified completion command after a job ends (optional).
+    """Run the completion command as the submitting user after a job ends (optional).
 
     Substitutes {ckpt_dir} {log_path} and injects env TRAINQ_JOB_STATUS=completed|failed.
     """
@@ -84,12 +78,12 @@ def _run_on_complete(job: Job, status: str) -> None:
         .replace("{ckpt_dir}", job.ckpt_dir)
         .replace("{log_path}", job.log_path)
     )
-    env = os.environ.copy()
-    env["TRAINQ_JOB_STATUS"] = status
+    hook_env = {"TRAINQ_JOB_STATUS": status}
     log.info("Running on_complete hook (%s): %s", status, cmd)
     try:
         result = subprocess.run(
-            ["bash", "-c", cmd], env=env, capture_output=True, text=True, timeout=600,
+            shell_argv(job.user, cmd, hook_env, timeout_sec=600, inherit_env=True),
+            env={**os.environ, **hook_env}, capture_output=True, text=True, timeout=600,
         )
         if result.returncode == 0:
             log.info("on_complete hook done.")
@@ -148,19 +142,8 @@ def start_job(
     # undetermined. This is intended.)
     wrapped = f"trap 'echo $? > {shlex.quote(status_path)}' EXIT\n{job.command}\n"
 
-    # Run as the submitting user. If it differs from the daemon user, drop with
-    # sudo -u (standard scheduler pattern). sudo resets env, so inject
-    # CUDA_VISIBLE_DEVICES explicitly via the env command. If empty (or same as
-    # the daemon user), run as the daemon user without sudo.
-    run_as = job.user or getpass.getuser()
-    if run_as != getpass.getuser():
-        argv = ["sudo", "-n", "-u", run_as,
-                "env", f"CUDA_VISIBLE_DEVICES={gpu_str}", "bash", "-c", wrapped]
-    else:
-        argv = ["bash", "-c", wrapped]
-
     proc = subprocess.Popen(
-        argv,
+        shell_argv(job.user, wrapped, {"CUDA_VISIBLE_DEVICES": gpu_str}),
         env=env,
         stdout=log_file,
         stderr=log_file,
@@ -196,7 +179,7 @@ _active_watchers: dict[str, subprocess.Popen] = {}  # job_id → Popen
 
 
 def start_checkpoint_watcher(job: Job) -> None:
-    """Start the checkpoint watcher for a job in a separate process.
+    """Start the checkpoint watcher for a job in a separate process, as the submitting user.
 
     Handles the on_checkpoint hook and (optional) HF backup. The watcher exits
     when training-pid dies.
@@ -217,24 +200,21 @@ def start_checkpoint_watcher(job: Job) -> None:
     if job.watch_gpu is not None:
         watcher_cmd.extend(["--watch-gpu", str(job.watch_gpu)])
 
-    # HF auto-backup (repo id is provided by the submitter)
+    # HF auto-backup (repo id is provided by the submitter; the watcher finds the token)
     if job.hf_repo_id:
-        hf_token = _resolve_hf_token()
-        if hf_token:
-            watcher_cmd.extend(["--hf-repo-id", job.hf_repo_id])
-            log.info("Watcher HF backup enabled: %s", job.hf_repo_id)
-        else:
-            log.warning("hf_repo_id set but HF_TOKEN missing — skipping HF backup")
+        watcher_cmd.extend(["--hf-repo-id", job.hf_repo_id])
 
     watcher_log = job.log_path.replace(".log", "_watcher.log").replace(".txt", "_watcher.txt")
     if watcher_log == job.log_path:
         watcher_log = job.log_path + ".watcher"
-    watcher_lf = open(watcher_log, "a")
 
     watcher_proc = subprocess.Popen(
-        watcher_cmd,
-        stdout=watcher_lf,
-        stderr=watcher_lf,
+        shell_argv(
+            job.user,
+            f"exec {shlex.join(watcher_cmd)} >> {shlex.quote(watcher_log)} 2>&1",
+            {},
+            inherit_env=True,
+        ),
         start_new_session=True,
     )
     _active_watchers[job.job_id] = watcher_proc
