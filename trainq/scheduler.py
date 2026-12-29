@@ -68,6 +68,29 @@ def _get_pending_jobs(r: redis.Redis) -> list[Job]:
     return jobs
 
 
+def _gpus_blocked_by_exclusive(r: redis.Redis, job: Job) -> set[int]:
+    """GPUs the job can't use because of the exclusive rule.
+
+    Decided from running jobs in Redis, not nvidia-smi, so the rule holds before a
+    process shows up on the GPU, while it briefly leaves, and across daemon restarts.
+    """
+    excluded: set[int] = set()
+    for job_id in r.smembers(RUNNING_KEY):
+        other = _load_job(r, job_id)
+        if other is None or other.status != JobStatus.RUNNING:
+            continue
+        if job.exclusive or other.exclusive:
+            excluded.update(other.assigned_gpus or [])
+    return excluded
+
+
+def find_gpus_for_job(r: redis.Redis, job: Job) -> list[int] | None:
+    """Find GPUs for the job with the exclusive rule applied, or None if not possible."""
+    # an exclusive job uses idle GPUs only, even with a VRAM estimate
+    vram_mb = 0 if job.exclusive else job.estimated_vram_mb
+    return find_available_gpus(job.gpu_count, job.gpu_ids, vram_mb, _gpus_blocked_by_exclusive(r, job))
+
+
 def _estimate_job_remaining_hours(job: Job) -> float:
     """Estimate remaining time for a single running job."""
     if job.started_at is None:
@@ -103,13 +126,15 @@ def _estimate_running_remaining_hours(r: redis.Redis) -> float:
 
 def _estimate_top_gpu_available_hours(r: redis.Redis, top: Job) -> float:
     """Estimated time until enough GPUs are free for the top job."""
-    gpus = query_gpus()
+    blocked = _gpus_blocked_by_exclusive(r, top)
+    gpus = [g for g in query_gpus() if g.index not in blocked]
     free_count = sum(
         1
         for g in gpus
         if g.is_idle
         or (
-            top.estimated_vram_mb > 0
+            not top.exclusive
+            and top.estimated_vram_mb > 0
             and (g.free_mb - _reserved_mb_for(g.index)) >= top.estimated_vram_mb + VRAM_MARGIN_MB
         )
     )
@@ -159,7 +184,7 @@ def pick_next_job(r: redis.Redis) -> Job | None:
         return None
 
     top = pending[0]
-    free_gpus = find_available_gpus(top.gpu_count, top.gpu_ids, top.estimated_vram_mb)
+    free_gpus = find_gpus_for_job(r, top)
     if free_gpus is not None:
         return top  # top job can run
 
@@ -168,7 +193,7 @@ def pick_next_job(r: redis.Redis) -> Job | None:
     top_gpu_avail_h = _estimate_top_gpu_available_hours(r, top)
 
     for job in pending[1:]:
-        gpus = find_available_gpus(job.gpu_count, job.gpu_ids, job.estimated_vram_mb)
+        gpus = find_gpus_for_job(r, job)
         if gpus is None:
             continue
 

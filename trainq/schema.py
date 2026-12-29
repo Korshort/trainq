@@ -31,6 +31,7 @@ class Job:
     # GPU resources
     gpu_count: int = 1                    # number of GPUs needed
     gpu_ids: Optional[list[int]] = None   # specific GPUs (None = auto-select)
+    exclusive: bool = False               # start only on empty GPUs and don't share them while running
 
     # Queue control
     priority: int = 5                     # 0 (highest) .. 9 (lowest); lower runs first

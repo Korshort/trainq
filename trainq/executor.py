@@ -103,10 +103,10 @@ def start_job(
     r: redis.Redis, job: Job, active_procs: dict[str, subprocess.Popen]
 ) -> None:
     """Allocate GPUs → start the job process via Popen (non-blocking)."""
-    from trainq.gpu_monitor import find_available_gpus
+    from trainq.scheduler import find_gpus_for_job
     from trainq.config import QUEUE_KEY
 
-    gpus = find_available_gpus(job.gpu_count, job.gpu_ids, job.estimated_vram_mb)
+    gpus = find_gpus_for_job(r, job)
     if gpus is None:
         return  # not enough GPUs, retry next cycle
 
