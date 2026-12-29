@@ -245,10 +245,16 @@ Requires: `ssh <host>` access, and `python3` + `sudo` (apt) on the remote.
 
 ## Multi-user notes
 
-The executor runs each job as the submitting user (`sudo -u` when that differs
-from the daemon user). To use this on a shared host, the daemon user needs
-passwordless `sudo -u` for the target users. In a single-user setup, the daemon
-and jobs run as the same user and no sudo is involved.
+The executor runs each job, its checkpoint watcher, and its hooks as the
+submitting user (`sudo -u` when that differs from the daemon user). To use this
+on a shared host, the daemon user needs passwordless `sudo -u` for the target
+users, and those users must be able to read the Python environment trainq is
+installed in. In a single-user setup, the daemon and jobs run as the same user
+and no sudo is involved.
+
+Hooks inherit the daemon's environment, so submitters can read any secret set
+there, such as `HF_TOKEN`. When sudo is involved, `HOME` and `USER` are the
+submitter's, so `~/.env` and `~/.cache/huggingface/token` are too.
 
 ## Architecture
 

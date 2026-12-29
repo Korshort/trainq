@@ -129,7 +129,9 @@ def watch(cfg: WatchConfig, training_pid: Optional[int] = None) -> None:
         if training_pid is not None:
             try:
                 os.kill(training_pid, 0)
-            except (OSError, ProcessLookupError):
+            except PermissionError:
+                pass  # alive, owned by another user (the job's sudo process)
+            except OSError:
                 log.info("Tracked process (PID %d) ended. Final sweep.", training_pid)
                 time.sleep(max(5, cfg.stabilize_sec))
                 sweep(force=True)

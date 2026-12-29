@@ -18,6 +18,7 @@ from trainq.gpu_monitor import (
     release_reservation,
     reserve_vram,
 )
+from trainq.run_as import shell_argv
 from trainq.schema import Job, JobStatus
 
 log = logging.getLogger("trainq")
@@ -65,15 +66,8 @@ def _is_pid_alive(pid: int) -> bool:
         return False
 
 
-def _resolve_hf_token() -> str | None:
-    """Resolve HF_TOKEN (env > cwd/.env > ~/.env > HF cache)."""
-    from trainq.watcher.hf_uploader import resolve_hf_token
-
-    return resolve_hf_token()
-
-
 def _run_on_complete(job: Job, status: str) -> None:
-    """Run the user-specified completion command after a job ends (optional).
+    """Run the completion command as the submitting user after a job ends (optional).
 
     Substitutes {ckpt_dir} {log_path} and injects env TRAINQ_JOB_STATUS=completed|failed.
     """
@@ -84,12 +78,12 @@ def _run_on_complete(job: Job, status: str) -> None:
         .replace("{ckpt_dir}", job.ckpt_dir)
         .replace("{log_path}", job.log_path)
     )
-    env = os.environ.copy()
-    env["TRAINQ_JOB_STATUS"] = status
+    hook_env = {"TRAINQ_JOB_STATUS": status}
     log.info("Running on_complete hook (%s): %s", status, cmd)
     try:
         result = subprocess.run(
-            ["bash", "-c", cmd], env=env, capture_output=True, text=True, timeout=600,
+            shell_argv(job.user, cmd, hook_env, timeout_sec=600, inherit_env=True),
+            env={**os.environ, **hook_env}, capture_output=True, text=True, timeout=600,
         )
         if result.returncode == 0:
             log.info("on_complete hook done.")
@@ -97,6 +91,29 @@ def _run_on_complete(job: Job, status: str) -> None:
             log.warning("on_complete hook exit %d: %s", result.returncode, result.stderr.strip()[:200])
     except Exception as e:
         log.warning("on_complete hook error: %s", e)
+
+
+def _prepare_log(job: Job) -> str | None:
+    """Create the log file and drop a stale exit-code file as the submitting user.
+
+    Returns an error message, or None on success. The daemon must not touch these
+    paths itself: with a root daemon, any submitter could then write any file.
+    """
+    log_path = shlex.quote(job.log_path)
+    # A stale exit-code file of another user can't be removed: ignore it, the trap
+    # in start_job overwrites it.
+    script = (
+        f'mkdir -p -- "$(dirname -- {log_path})" && : >> {log_path} && '
+        f"{{ rm -f -- {shlex.quote(exit_code_path(job))}; true; }}"
+    )
+    try:
+        result = subprocess.run(
+            shell_argv(job.user, script, {}, timeout_sec=30),
+            capture_output=True, text=True, timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return str(e)
+    return None if result.returncode == 0 else result.stderr.strip() or f"exit {result.returncode}"
 
 
 def start_job(
@@ -118,18 +135,13 @@ def start_job(
     env = os.environ.copy()
     env["CUDA_VISIBLE_DEVICES"] = gpu_str
 
-    # redirect stdout/stderr to job.log_path
-    log_dir = os.path.dirname(job.log_path)
-    try:
-        if log_dir:
-            os.makedirs(log_dir, exist_ok=True)
-        log_file = open(job.log_path, "a")
-    except OSError as e:
-        # daemon user can't write log_path (e.g. a submitter-only directory).
+    log_error = _prepare_log(job)
+    if log_error is not None:
         # Fail just this job and return → prevents one bad job from blocking the whole queue.
-        log.error(f"Job {job.job_id} log_path not writable ({e}); FAILED. Use a shared path the submitting user can access.")
+        run_as = job.user or getpass.getuser()
+        log.error("Job %s log_path not writable by %s (%s); FAILED.", job.job_id, run_as, log_error)
         job.status = JobStatus.FAILED
-        job.error_msg = f"log_path not writable by daemon user ({getpass.getuser()}): {e}"
+        job.error_msg = f"log_path not writable by {run_as}: {log_error}"
         r.srem(RUNNING_KEY, job.job_id)
         _save_job(r, job)
         return
@@ -138,32 +150,20 @@ def start_job(
     # lost along with the exit code; guessing success/failure from log strings at
     # that point causes misjudgment (spurious retries).
     status_path = exit_code_path(job)
-    try:
-        os.remove(status_path)  # avoid misreading a previous run's code on retry
-    except OSError:
-        pass  # missing (FileNotFound) or cross-user (Permission) — ignore; the trap below overwrites it
     # Why an EXIT trap: appending a line after the command won't run if the command
     # ends with `exit`/`exec`. A trap fires in both cases.
     # (If killed by SIGKILL the trap doesn't run and no file exists → treated as
     # undetermined. This is intended.)
-    wrapped = f"trap 'echo $? > {shlex.quote(status_path)}' EXIT\n{job.command}\n"
-
-    # Run as the submitting user. If it differs from the daemon user, drop with
-    # sudo -u (standard scheduler pattern). sudo resets env, so inject
-    # CUDA_VISIBLE_DEVICES explicitly via the env command. If empty (or same as
-    # the daemon user), run as the daemon user without sudo.
-    run_as = job.user or getpass.getuser()
-    if run_as != getpass.getuser():
-        argv = ["sudo", "-n", "-u", run_as,
-                "env", f"CUDA_VISIBLE_DEVICES={gpu_str}", "bash", "-c", wrapped]
-    else:
-        argv = ["bash", "-c", wrapped]
+    wrapped = (
+        f"exec >> {shlex.quote(job.log_path)} 2>&1\n"
+        f"trap {shlex.quote(f'echo $? > {shlex.quote(status_path)}')} EXIT\n{job.command}\n"
+    )
 
     proc = subprocess.Popen(
-        argv,
+        shell_argv(job.user, wrapped, {"CUDA_VISIBLE_DEVICES": gpu_str}),
         env=env,
-        stdout=log_file,
-        stderr=log_file,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
         start_new_session=True,  # independent session from the daemon
     )
 
@@ -196,7 +196,7 @@ _active_watchers: dict[str, subprocess.Popen] = {}  # job_id → Popen
 
 
 def start_checkpoint_watcher(job: Job) -> None:
-    """Start the checkpoint watcher for a job in a separate process.
+    """Start the checkpoint watcher for a job in a separate process, as the submitting user.
 
     Handles the on_checkpoint hook and (optional) HF backup. The watcher exits
     when training-pid dies.
@@ -217,24 +217,21 @@ def start_checkpoint_watcher(job: Job) -> None:
     if job.watch_gpu is not None:
         watcher_cmd.extend(["--watch-gpu", str(job.watch_gpu)])
 
-    # HF auto-backup (repo id is provided by the submitter)
+    # HF auto-backup (repo id is provided by the submitter; the watcher finds the token)
     if job.hf_repo_id:
-        hf_token = _resolve_hf_token()
-        if hf_token:
-            watcher_cmd.extend(["--hf-repo-id", job.hf_repo_id])
-            log.info("Watcher HF backup enabled: %s", job.hf_repo_id)
-        else:
-            log.warning("hf_repo_id set but HF_TOKEN missing — skipping HF backup")
+        watcher_cmd.extend(["--hf-repo-id", job.hf_repo_id])
 
     watcher_log = job.log_path.replace(".log", "_watcher.log").replace(".txt", "_watcher.txt")
     if watcher_log == job.log_path:
         watcher_log = job.log_path + ".watcher"
-    watcher_lf = open(watcher_log, "a")
 
     watcher_proc = subprocess.Popen(
-        watcher_cmd,
-        stdout=watcher_lf,
-        stderr=watcher_lf,
+        shell_argv(
+            job.user,
+            f"exec {shlex.join(watcher_cmd)} >> {shlex.quote(watcher_log)} 2>&1",
+            {},
+            inherit_env=True,
+        ),
         start_new_session=True,
     )
     _active_watchers[job.job_id] = watcher_proc
