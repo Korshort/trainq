@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, field, fields, asdict
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Optional
@@ -75,4 +75,7 @@ class Job:
     def from_json(cls, raw: str | bytes) -> Job:
         d = json.loads(raw)
         d["status"] = JobStatus(d["status"])
-        return cls(**d)
+        # Records in Redis may come from another trainq version; one unknown field
+        # must not stop the daemon from reading the queue.
+        known = {f.name for f in fields(cls)}
+        return cls(**{k: v for k, v in d.items() if k in known})
