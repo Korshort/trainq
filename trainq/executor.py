@@ -93,6 +93,29 @@ def _run_on_complete(job: Job, status: str) -> None:
         log.warning("on_complete hook error: %s", e)
 
 
+def _prepare_log(job: Job) -> str | None:
+    """Create the log file and drop a stale exit-code file as the submitting user.
+
+    Returns an error message, or None on success. The daemon must not touch these
+    paths itself: with a root daemon, any submitter could then write any file.
+    """
+    log_path = shlex.quote(job.log_path)
+    # A stale exit-code file of another user can't be removed: ignore it, the trap
+    # in start_job overwrites it.
+    script = (
+        f'mkdir -p -- "$(dirname -- {log_path})" && : >> {log_path} && '
+        f"{{ rm -f -- {shlex.quote(exit_code_path(job))}; true; }}"
+    )
+    try:
+        result = subprocess.run(
+            shell_argv(job.user, script, {}, timeout_sec=30),
+            capture_output=True, text=True, timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return str(e)
+    return None if result.returncode == 0 else result.stderr.strip() or f"exit {result.returncode}"
+
+
 def start_job(
     r: redis.Redis, job: Job, active_procs: dict[str, subprocess.Popen]
 ) -> None:
@@ -112,18 +135,13 @@ def start_job(
     env = os.environ.copy()
     env["CUDA_VISIBLE_DEVICES"] = gpu_str
 
-    # redirect stdout/stderr to job.log_path
-    log_dir = os.path.dirname(job.log_path)
-    try:
-        if log_dir:
-            os.makedirs(log_dir, exist_ok=True)
-        log_file = open(job.log_path, "a")
-    except OSError as e:
-        # daemon user can't write log_path (e.g. a submitter-only directory).
+    log_error = _prepare_log(job)
+    if log_error is not None:
         # Fail just this job and return → prevents one bad job from blocking the whole queue.
-        log.error(f"Job {job.job_id} log_path not writable ({e}); FAILED. Use a shared path the submitting user can access.")
+        run_as = job.user or getpass.getuser()
+        log.error("Job %s log_path not writable by %s (%s); FAILED.", job.job_id, run_as, log_error)
         job.status = JobStatus.FAILED
-        job.error_msg = f"log_path not writable by daemon user ({getpass.getuser()}): {e}"
+        job.error_msg = f"log_path not writable by {run_as}: {log_error}"
         r.srem(RUNNING_KEY, job.job_id)
         _save_job(r, job)
         return
@@ -132,21 +150,20 @@ def start_job(
     # lost along with the exit code; guessing success/failure from log strings at
     # that point causes misjudgment (spurious retries).
     status_path = exit_code_path(job)
-    try:
-        os.remove(status_path)  # avoid misreading a previous run's code on retry
-    except OSError:
-        pass  # missing (FileNotFound) or cross-user (Permission) — ignore; the trap below overwrites it
     # Why an EXIT trap: appending a line after the command won't run if the command
     # ends with `exit`/`exec`. A trap fires in both cases.
     # (If killed by SIGKILL the trap doesn't run and no file exists → treated as
     # undetermined. This is intended.)
-    wrapped = f"trap 'echo $? > {shlex.quote(status_path)}' EXIT\n{job.command}\n"
+    wrapped = (
+        f"exec >> {shlex.quote(job.log_path)} 2>&1\n"
+        f"trap {shlex.quote(f'echo $? > {shlex.quote(status_path)}')} EXIT\n{job.command}\n"
+    )
 
     proc = subprocess.Popen(
         shell_argv(job.user, wrapped, {"CUDA_VISIBLE_DEVICES": gpu_str}),
         env=env,
-        stdout=log_file,
-        stderr=log_file,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
         start_new_session=True,  # independent session from the daemon
     )
 
