@@ -1,3 +1,5 @@
+import json
+
 from trainq.schema import Job, JobStatus
 
 
@@ -38,3 +40,11 @@ def test_defaults():
     assert j.on_checkpoint is None
     assert j.hf_repo_id is None
     assert len(j.job_id) == 12
+
+
+def test_from_json_ignores_unknown_fields():
+    raw = json.loads(Job(command="echo hi", ckpt_dir="/tmp/x", log_path="/tmp/x/l.log").to_json())
+    raw["eval_dataset"] = None  # written by another trainq version
+    job = Job.from_json(json.dumps(raw))
+    assert job.command == "echo hi"
+    assert job.job_id == raw["job_id"]
